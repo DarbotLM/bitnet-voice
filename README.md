@@ -11,6 +11,8 @@
 
 **VibeASR.cpp** is the official inference runtime for **VibeVoice-ASR-BitNet** — enabling real-time multilingual speech recognition on CPU through heterogeneous quantization (I8\_S for VAE + I2\_S for LM).
 
+> **Python 3.15.2 & Windows Clang Build (`py315-2026.12.02`)**: This fork targets **CPython 3.15.2** (`.python-version`) with modernized dependencies (`numpy>=2.5.5`, `torch>=2.15.0`, `transformers>=5.24.1`, `huggingface_hub>=2.4.0`, `gradio>=6.27.0`, `soundfile>=0.14.0`, `gguf 0.19.0`, `sympy 1.14.0` + `mpmath 1.4.1`). Native Windows x64 binaries (`asr_infer.exe`, `asr_stream_server.exe`) are compiled with **Clang 23.1.6 (LLVM-MinGW) + OpenMP 5.1 + CMake 4.5.1 + Ninja 1.13.2** and published at [DarbotLM/bitnet-voice releases](https://github.com/DarbotLM/bitnet-voice/releases/tag/py315-2026.12.02).
+
 To enable efficient edge CPU deployment, we replace the original Qwen2.5-7B language model with Qwen2.5-1.5B, achieving only modest accuracy degradation (1–4% absolute WER increase) while reducing the total model size from 4.62 GB to 1.58 GB. Combined with custom SIMD kernels and operator fusion in the ggml framework, VibeVoice-ASR-BitNet achieves **1.6–2.3× faster** inference than Whisper.cpp at comparable model sizes, with real-time capability (RTF < 1) on low-resource CPUs.
 
 <p align="center">

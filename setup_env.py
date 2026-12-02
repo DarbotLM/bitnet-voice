@@ -84,16 +84,17 @@ def compile_project():
     cmake_args = [
         "cmake", "-B", "build",
         "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
     ]
 
     # Use clang if available and functional
     clang_path = shutil.which("clang")
     clangpp_path = shutil.which("clang++")
     if clang_path and clangpp_path:
-        # Verify clang++ can actually link (needs libstdc++)
+        # Verify clang++ can actually link (needs libstdc++ or libc++)
         try:
             subprocess.run(
-                [clangpp_path, "-x", "c++", "-", "-o", "/dev/null"],
+                [clangpp_path, "-x", "c++", "-", "-o", os.devnull],
                 input=b"int main(){return 0;}",
                 capture_output=True, check=True
             )
@@ -110,6 +111,7 @@ def compile_project():
     build_args = [
         "cmake", "--build", "build",
         "--config", "Release",
+        "--target", "asr_infer", "asr_stream_server",
         "-j", str(args.threads),
     ]
 
