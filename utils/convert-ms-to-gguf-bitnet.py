@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import argparse
+import collections
 import concurrent.futures
 import enum
 import faulthandler
@@ -1091,6 +1092,7 @@ class LazyUnpickler(pickle.Unpickler):
         return func(*args)
 
     CLASSES = {
+        ('collections', 'OrderedDict'): collections.OrderedDict,
         # getattr used here as a workaround for mypy not being smart enough to determine
         # the staticmethods have a __func__ attribute.
         ('torch._tensor', '_rebuild_from_type_v2'): getattr(rebuild_from_type_v2, '__func__'),
@@ -1103,8 +1105,8 @@ class LazyUnpickler(pickle.Unpickler):
     }
 
     def find_class(self, module: str, name: str) -> Any:
-        if not module.startswith('torch'):
-            return super().find_class(module, name)
+        if (module, name) not in self.CLASSES:
+            raise pickle.UnpicklingError(f'Unsupported global: {module}.{name}')
         return self.CLASSES[(module, name)]
 
 
