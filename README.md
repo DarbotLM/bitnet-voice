@@ -11,9 +11,9 @@
 
 **VibeASR.cpp** is the official inference runtime for **VibeVoice-ASR-BitNet** — enabling real-time multilingual speech recognition on CPU through heterogeneous quantization (I8\_S for VAE + I2\_S for LM).
 
-> **Python 3.15.2 & Windows Clang Build (`py315-2026.12.02`)**: This fork targets **CPython 3.15.2** (`.python-version`) with modernized dependencies (`numpy>=2.5.5`, `torch>=2.15.0`, `transformers>=5.24.1`, `huggingface_hub>=2.4.0`, `gradio>=6.27.0`, `soundfile>=0.14.0`, `gguf 0.19.0`, `sympy 1.14.0` + `mpmath 1.4.1`). Native Windows x64 binaries (`asr_infer.exe`, `asr_stream_server.exe`) are compiled with **Clang 23.1.6 (LLVM-MinGW) + OpenMP 5.1 + CMake 4.5.1 + Ninja 1.13.2** and published at [DarbotLM/bitnet-voice releases](https://github.com/DarbotLM/bitnet-voice/releases/tag/py315-2026.12.02).
+> **Python 3.15.2 & Windows Clang Build (`py315-2026.12.02`)**: This fork targets **CPython 3.15.2** (`.python-version`) with modernized dependencies (`numpy>=2.5.5`, `torch>=2.15.0`, `transformers>=5.24.1`, `huggingface_hub>=2.4.0`, `gradio>=6.27.0`, `soundfile>=0.14.0`, `gguf 0.19.0`, `sympy 1.14.0` + `mpmath 1.4.1`). The tagged Windows x64 binaries (`asr_infer.exe`, `asr_stream_server.exe`) are compiled with **Clang 23.1.6 (LLVM-MinGW) + OpenMP 5.1 + CMake 4.5.1 + Ninja 1.13.2** and published at [DarbotLM/bitnet-voice releases](https://github.com/DarbotLM/bitnet-voice/releases/tag/py315-2026.12.02).
 
-To enable efficient edge CPU deployment, we replace the original Qwen2.5-7B language model with Qwen2.5-1.5B, achieving only modest accuracy degradation (1–4% absolute WER increase) while reducing the total model size from 4.62 GB to 1.58 GB. Combined with custom SIMD kernels and operator fusion in the ggml framework, VibeVoice-ASR-BitNet achieves **1.6–2.3× faster** inference than Whisper.cpp at comparable model sizes, with real-time capability (RTF < 1) on low-resource CPUs.
+To enable efficient edge CPU deployment, we replace the original Qwen2.5-7B language model with Qwen2.5-1.5B, achieving only modest accuracy degradation (1–4% absolute WER increase) while reducing the total model size from 4.62 GB to 1.58 GB. Combined with custom SIMD kernels and operator fusion in the ggml framework, VibeVoice-ASR-BitNet achieves **1.6–2.7× faster** inference than Whisper.cpp at comparable model sizes, with real-time capability (RTF < 1) on low-resource CPUs.
 
 <p align="center">
   <img src="media/report_overview.png" width="92%"/>
@@ -51,24 +51,24 @@ To enable efficient edge CPU deployment, we replace the original Qwen2.5-7B lang
 
 | | 1T | 2T | 3T | 4T | 6T | 8T |
 |:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| RTF | 1.98 | 1.08 | **0.77** | **0.63** | **0.49** | **0.42** |
-| vs. Whisper.cpp | 2.28× | 2.12× | 1.86× | 1.86× | 1.71× | 1.55× |
+| RTF | 1.58 | **0.84** | **0.56** | **0.46** | **0.33** | **0.27** |
+| vs. Whisper.cpp | 2.67× | 2.55× | 2.62× | 2.46× | 2.31× | 2.13× |
 
 **Apple M4 (ARM NEON, 4P+6E, 16GB)**
 
 | | 1T | 2T | 3T | 4T | 6T | 8T |
 |:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| RTF | 1.18 | **0.68** | **0.52** | **0.43** | **0.48** | **0.42** |
+| RTF | **0.63** | **0.35** | **0.25** | **0.21** | **0.23** | **0.20** |
 
 **Intel Core i7-13700 (AVX2+FMA, 8P+8E, 32GB, Windows 11 / MinGW GCC)**
 
 | | 1T | 2T | 3T | 4T | 6T | 8T |
 |:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| RTF | 1.55 | **0.97** | **0.78** | **0.71** | **0.67** | **0.69** |
+| RTF | **0.93** | **0.56** | **0.43** | **0.37** | **0.37** | **0.33** |
 
 </div>
 
-> RTF (Real-Time Factor) on audio input. **Bold** = RTF < 1 (real-time). EPYC/M4 use 20s audio; i7-13700 uses a 10.3s clip.
+> RTF (Real-Time Factor) on audio input, excluding one-time model loading. **Bold** = RTF < 1 (real-time). All numbers are measured on a ~20 s clip in steady state (one warm-up pass excluded).
 
 ### Accuracy (WER%)
 
@@ -158,6 +158,8 @@ python demo/gradio_asr_demo.py --port 7860 \
 
 ## Notes for Windows
 
+New Windows builds default to the ggml thread pool. Pass `-DGGML_OPENMP=ON` to opt in to OpenMP.
+
 Windows builds require **GCC or Clang** — MSVC is rejected by `src/CMakeLists.txt`. MinGW-w64
 (e.g. [WinLibs](https://winlibs.com/)) is recommended. Use the *MinGW Makefiles* generator, and
 keep the MinGW `bin` dir on your `PATH` at runtime so the executables find their DLLs:
@@ -165,10 +167,20 @@ keep the MinGW `bin` dir on your `PATH` at runtime so the executables find their
 ```bash
 cmake -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_MAKE_PROGRAM=mingw32-make
-cmake --build build --target asr_infer -j
+cmake --build build --target asr_infer asr_stream_server -j
 ```
 
-- Build with the command above rather than `setup_env.py` (its clang probe assumes a POSIX shell).
+For LLVM-MinGW on Windows, put its `bin` directory and Ninja on PATH. From a fresh build directory run
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF "-DCMAKE_EXE_LINKER_FLAGS=-static"
+cmake --build build --target asr_infer asr_stream_server --parallel 6
+```
+
+Gen-Audio uses `build/bin/asr_infer.exe` with the encoder and decoder in
+`models/vibeasr`. Set `GEN_AUDIO_BITNET_HOME` to the absolute path of this checkout
+when running from a packaged desktop app.
+
 - Gradio: run `python demo/gradio_asr_demo.py --port 7860` (model paths come from the script's
   `MODEL_CONFIGS`, not `--vae-model`/`--lm-model`; pass `--bin build/bin/asr_infer.exe` if needed).
 

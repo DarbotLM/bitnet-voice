@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "vae.h"
 
 #include "ggml.h"
@@ -343,11 +344,18 @@ struct vae_context {
     int n_threads = 4;
     
     struct ggml_context* compute_ctx = nullptr;
-    
+
+    // Compute arena, owned by us and reused across encode calls. A fresh
+    // multi-GB allocation per call costs more in kernel page-fault handling than
+    // the encode itself, and that cost grows with thread count.
+    void*  compute_buf      = nullptr;
+    size_t compute_buf_size = 0;
+
     ~vae_context() {
         if (compute_ctx) {
             ggml_free(compute_ctx);
         }
+        std::free(compute_buf);
     }
 };
 
@@ -379,7 +387,6 @@ static bool load_encoder_weights(
         // Read kernel size from weight tensor shape [out_channels, in_channels, kernel_size]
         // In GGUF, dimensions are reversed, so ne[0] is kernel_size
         encoder.downsample_kernel_sizes[i] = encoder.downsamples[i].conv_weight->ne[0];
-        fprintf(stderr, "[VAE]   Downsample %d kernel size: %d\n", i, encoder.downsample_kernel_sizes[i]);
     }
     
     // Load stages
@@ -439,7 +446,6 @@ static bool load_encoder_weights(
             // Store kernel size at stage level (use first block's kernel size)
             if (block == 0) {
                 encoder.stage_kernel_sizes[stage] = b.kernel_size;
-                fprintf(stderr, "[VAE]   Stage %d kernel size: %d\n", stage, encoder.stage_kernel_sizes[stage]);
             }
         }
     }
@@ -482,9 +488,6 @@ static bool load_encoder_weights(
     // Get connector output dim from fc2 weight [input_dim, output_dim]
     encoder.connector_output_dim = encoder.connector_fc2_weight->ne[1];
     
-    fprintf(stderr, "[VAE] Loaded encoder '%s': vae_output_dim=%d, connector_output_dim=%d\n", 
-            prefix.c_str(), encoder.output_dim, encoder.connector_output_dim);
-    
     return true;
 }
 
@@ -508,8 +511,6 @@ struct vae_context_params vae_context_default_params() {
 vae_model_t* vae_load_model_from_file(
     const char* model_path,
     struct vae_model_params params) {
-    
-    fprintf(stderr, "[VAE] Loading model from %s\n", model_path);
     
     auto model = new vae_model();
     
@@ -536,8 +537,7 @@ vae_model_t* vae_load_model_from_file(
     
     // Read metadata
     int n_tensors = gguf_get_n_tensors(gguf_ctx);
-    fprintf(stderr, "[VAE] Model contains %d tensors\n", n_tensors);
-    
+
     // Map tensors by name
     for (int i = 0; i < n_tensors; i++) {
         const char* name = gguf_get_tensor_name(gguf_ctx, i);
@@ -589,9 +589,6 @@ vae_model_t* vae_load_model_from_file(
     model->acoustic_dim = model->acoustic_encoder.connector_output_dim;
     model->semantic_dim = model->semantic_encoder.connector_output_dim;
     
-    fprintf(stderr, "[VAE] Model loaded successfully\n");
-    fprintf(stderr, "[VAE]   Acoustic output dim (after connector): %d\n", model->acoustic_dim);
-    fprintf(stderr, "[VAE]   Semantic output dim (after connector): %d\n", model->semantic_dim);
     
     return model;
 }
@@ -651,25 +648,38 @@ static int32_t vae_encode_impl(
 
     // Create computation context with sufficient memory.
     // Arena use is linear in the input length, and depends on the weight type:
-    // F32 models need more memory than I8_S due to 4x larger intermediate
-    // tensors. The I8_S rate is measured at ~8.9 KB per input sample (~214 MB
-    // per second of 24 kHz audio), constant across 8 s to 267 s inputs; the F32
-    // rate applies the 4x ratio above.
+    // F32/F16 models need more memory than I8_S because their intermediates stay
+    // in F32. Measured rates (ggml_used_mem / n_samples, constant across 4 s to
+    // 267 s inputs): I8_S 8.9 KB per input sample, F32 54.6 KB, F16 55.1 KB.
+    // F16 is not cheaper than F32 here -- only the weights are half precision.
     // A fixed reservation is wrong in both directions. 128 GB is refused
     // outright by Windows (no overcommit) and by Linux heuristic overcommit on
     // any host whose RAM + swap is smaller, aborting in ggml_aligned_malloc
     // before any audio is processed. A small fixed pool starts everywhere but
     // silently caps input length and then segfaults past it. Size the arena
     // from the actual sample count instead, with ~15% headroom.
-    const size_t bytes_per_sample = use_i8_s ? 10240 : 40960;
+    const size_t bytes_per_sample = use_i8_s ? 10240 : 65536;
     const size_t vae_ctx_mem_size =
         (size_t)n_samples * bytes_per_sample + (size_t)512 * 1024 * 1024;
+    // Grow (never shrink) the reused arena. The pages are first-touched once, by
+    // whichever request needs them; later requests find them already mapped.
+    if (ctx->compute_buf_size < vae_ctx_mem_size) {
+        void * grown = std::realloc(ctx->compute_buf, vae_ctx_mem_size);
+        if (grown == NULL) {
+            fprintf(stderr, "[VAE] Error: failed to allocate %.2f GB compute arena\n",
+                    vae_ctx_mem_size / 1073741824.0);
+            return -1;
+        }
+        ctx->compute_buf      = grown;
+        ctx->compute_buf_size = vae_ctx_mem_size;
+    }
+
     struct ggml_init_params ctx_params = {
-        /*.mem_size   =*/ vae_ctx_mem_size,
-        /*.mem_buffer =*/ nullptr,
+        /*.mem_size   =*/ ctx->compute_buf_size,
+        /*.mem_buffer =*/ ctx->compute_buf,
         /*.no_alloc   =*/ false,  // Let ggml allocate tensors
     };
-    
+
     if (ctx->compute_ctx) {
         ggml_free(ctx->compute_ctx);
     }
